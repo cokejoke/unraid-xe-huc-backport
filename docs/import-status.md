@@ -1,5 +1,5 @@
 # Import status
 
-The scripts and target manifest are imported. The exact final patch, original kernel configuration, rebuilt configuration and symbol table are still required; their expected hashes are in inputs.sha256. Do not substitute approximations or begin a build before these inputs are present. Preserve upstream patch authors and sign-offs, and add the GPL license and upstream patch series before distributing modules.
+The final backport, both kernel configurations, the symbol table, upstream patches and commit messages, and GPL-2.0 license are present. The four required build inputs match the exported original files and the pinned SHA256 manifest. The build remains unverified on GitHub Actions until CI completes.
 
-The local archive also includes toolchain and build logs. These are not required for compilation. CI artifacts are candidates only.
+Build artifacts are candidates only. Hardware acceptance and a manual release decision are required. No automated deployment is configured.
