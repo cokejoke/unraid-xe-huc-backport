@@ -1,6 +1,8 @@
 <?xml version="1.0" encoding="UTF-8"?>
-<PLUGIN name="xe-huc-manager" author="cokejoke" version="2026.12.06" min="7.3.4" launch="Settings/xe-huc-manager" icon="microchip" project="https://github.com/cokejoke/unraid-xe-huc-backport">
+<PLUGIN name="xe-huc-manager" author="cokejoke" version="2026.12.06.1" min="7.3.4" launch="Settings/xe-huc-manager" icon="microchip" project="https://github.com/cokejoke/unraid-xe-huc-backport">
 <CHANGES>
+### 2026.12.06.1
+Browser package controls with CSRF validation, explicit confirmation and release metadata.
 ### 2026.12.06
 Initial management preview. No live driver installation or automatic updates.
 </CHANGES>
@@ -167,11 +169,76 @@ function xehuc_escape($s) { return htmlspecialchars($s, ENT_QUOTES | ENT_SUBSTIT
 ?>
 <div class="xehuc-manager">
 <h2>Intel Arc Xe HuC Backport</h2>
-<p><strong>Development preview.</strong> Status is read-only. Running drivers and the boot configuration are never changed by this page.</p>
+<p><strong>Development preview.</strong> Running drivers and the boot configuration are never changed by this page. Package controls apply to future boots only.</p>
 <pre style="white-space:pre-wrap;overflow-wrap:anywhere;"><?= xehuc_escape(implode("\n", $lines)) ?></pre>
 <?php if ($rc !== 0): ?><p>Some status checks failed. See the terminal for details.</p><?php endif; ?>
 <h3>Package management for the next boot</h3>
 <p>Keep the current tested package until a maintenance window. The CI package is byte-identical at module level, but revision 2 has not been boot-tested.</p>
+<?php
+$xehucState = @parse_ini_file('/var/local/emhttp/var.ini', false, INI_SCANNER_RAW);
+$xehucToken = $xehucState['csrf_token'] ?? '';
+?>
+<?php if (is_string($xehucToken) && $xehucToken !== ''): ?>
+<div id="xehuc-controls">
+<input type="hidden" id="xehuc-token" value="<?= xehuc_escape($xehucToken) ?>">
+<p><button type="button" data-action="check-updates">Check GitHub releases</button></p>
+<p><label>Build #3 TXZ <input type="file" id="xehuc-package" accept=".txz"></label>
+<button type="button" data-action="stage-candidate">Stage candidate for next boot</button></p>
+<p><button type="button" data-action="disable">Disable future package installation</button></p>
+<p><label>Backup <select id="xehuc-backup">
+<option value="">Select backup</option>
+<?php foreach (glob('/boot/config/plugins/xe-huc-manager/backups/backup-*', GLOB_ONLYDIR) ?: [] as $dir):
+$id = basename($dir);
+if (!preg_match('/\Abackup-[A-Za-z0-9]{8}\z/D', $id)) continue; ?>
+<option value="<?= xehuc_escape($id) ?>"><?= xehuc_escape($id) ?></option>
+<?php endforeach; ?>
+</select></label>
+<button type="button" data-action="restore">Restore backup for next boot</button></p>
+<label><input type="checkbox" id="xehuc-confirm"> I understand that this changes the package staged for a future boot, not the current driver.</label>
+<pre id="xehuc-result" role="status" aria-live="polite" style="white-space:pre-wrap"></pre>
+<button type="button" onclick="location.reload()">Refresh status</button>
+</div>
+<script>
+(function(){
+    const controls = document.getElementById('xehuc-controls');
+    const result = document.getElementById('xehuc-result');
+    const buttons = Array.from(controls.querySelectorAll('button[data-action]'));
+    buttons.forEach(button => button.addEventListener('click', async () => {
+        const action = button.dataset.action;
+        const data = new FormData();
+        data.append('csrf_token', document.getElementById('xehuc-token').value);
+        data.append('action', action);
+        if (action !== 'check-updates') {
+            if (!document.getElementById('xehuc-confirm').checked ||
+                !window.confirm('Change the staged package for the next boot? No reboot will occur.')) return;
+            data.append('confirm','next-boot');
+            if (action === 'restore') {
+                const backup = document.getElementById('xehuc-backup').value;
+                if (!backup) { result.textContent = 'Select a backup first.'; return; }
+                data.append('backup',backup);
+            }
+            if (action === 'stage-candidate') {
+                const file = document.getElementById('xehuc-package').files[0];
+                if (!file) { result.textContent = 'Select the pinned TXZ first.'; return; }
+                data.append('package',file);
+            }
+        }
+        buttons.forEach(b => b.disabled = true);
+        result.textContent = 'Request in progress...';
+        try {
+            const response = await fetch('/plugins/xe-huc-manager/control.php', {
+                method:'POST', credentials:'same-origin', body:data, cache:'no-store'
+            });
+            const payload = await response.json();
+            result.textContent = (payload.message || 'No response') +
+                (Array.isArray(payload.releases) ? '\n' + (payload.releases.map(r => r.tag + (r.prerelease ? ' (pre-release)' : '')).join('\n') || 'No public releases.') : '');
+            if (action !== 'check-updates') document.getElementById('xehuc-confirm').checked = false;
+        } catch (e) { result.textContent = 'Request failed. Refresh status before retrying.'; }
+        finally { buttons.forEach(b => b.disabled = false); }
+    }));
+})();
+</script>
+<?php else: ?><p>Unraid CSRF state unavailable; browser actions disabled. Use the root terminal if needed.</p><?php endif; ?>
 <dl>
 <dt>Show status</dt><dd><code>xe-huc-manager status</code></dd>
 <dt>Stage pinned candidate (local file)</dt><dd><code>xe-huc-manager stage-candidate /path/to/xe-huc-backport-6.18.58-Unraid-2.txz</code></dd>
@@ -184,13 +251,89 @@ function xehuc_escape($s) { return htmlspecialchars($s, ENT_QUOTES | ENT_SUBSTIT
 XE_HUC_MANAGER_PAGE
 php -l /usr/local/emhttp/plugins/xe-huc-manager/xe-huc-manager.page.new
 mv -f /usr/local/emhttp/plugins/xe-huc-manager/xe-huc-manager.page.new /usr/local/emhttp/plugins/xe-huc-manager/xe-huc-manager.page
+cat > /usr/local/emhttp/plugins/xe-huc-manager/control.php.new <<'XE_HUC_CONTROL_PHP'
+<?php
+header('Content-Type: application/json; charset=utf-8');
+header('Cache-Control: no-store');
+function xe_response($code, $data) {
+    http_response_code($code);
+    echo json_encode($data, JSON_INVALID_UTF8_SUBSTITUTE);
+    exit;
+}
+if (($_SERVER['REQUEST_METHOD'] ?? '') !== 'POST') {
+    xe_response(405, ['ok'=>false,'message'=>'POST required']);
+}
+// Unraid WebGUI authentication applies to this plugin route.
+// Also independently require the current Unraid CSRF token for every action.
+$state = @parse_ini_file('/var/local/emhttp/var.ini', false, INI_SCANNER_RAW);
+$expected = $state['csrf_token'] ?? '';
+$provided = $_POST['csrf_token'] ?? null;
+if (!is_string($expected) || $expected === '' || !is_string($provided) || !hash_equals($expected, $provided)) {
+    xe_response(403, ['ok'=>false,'message'=>'Invalid CSRF token']);
+}
+$action = $_POST['action'] ?? '';
+$ctl = '/usr/local/sbin/xe-huc-manager';
+$command = '';
+if ($action === 'check-updates') {
+    $out = []; $rc = 0;
+    exec($ctl . ' check-updates 2>/dev/null', $out, $rc);
+    $releases = json_decode(implode("\n", $out), true);
+    if ($rc !== 0 || !is_array($releases) || !array_is_list($releases)) {
+        xe_response(502, ['ok'=>false,'message'=>'GitHub release query failed']);
+    }
+    $result = [];
+    foreach (array_slice($releases, 0, 10) as $release) {
+        if (!is_array($release) || !empty($release['draft'])) continue;
+        $tag = $release['tag_name'] ?? '';
+        if (!is_string($tag)) continue;
+        $result[] = ['tag'=>$tag,'prerelease'=>!empty($release['prerelease'])];
+    }
+    xe_response(200, ['ok'=>true,'releases'=>$result,'message'=>'Release metadata only; compatibility is not inferred from tags.']);
+}
+if (($_POST['confirm'] ?? '') !== 'next-boot') {
+    xe_response(400, ['ok'=>false,'message'=>'Explicit next-boot confirmation required']);
+}
+switch ($action) {
+    case 'disable':
+        $command = $ctl . ' disable';
+        break;
+    case 'restore':
+        $id = $_POST['backup'] ?? '';
+        if (!is_string($id) || !preg_match('/\Abackup-[A-Za-z0-9]{8}\z/D', $id)) {
+            xe_response(400, ['ok'=>false,'message'=>'Invalid backup ID']);
+        }
+        $command = $ctl . ' restore ' . escapeshellarg($id);
+        break;
+    case 'stage-candidate':
+        $file = $_FILES['package'] ?? [];
+        $tmp = $file['tmp_name'] ?? '';
+        $size = $file['size'] ?? 0;
+        if (($file['error'] ?? UPLOAD_ERR_NO_FILE) !== UPLOAD_ERR_OK ||
+            !is_string($tmp) || !is_uploaded_file($tmp) || !is_int($size) ||
+            $size < 1 || $size > 2097152) {
+            xe_response(400, ['ok'=>false,'message'=>'Select the pinned Build #3 TXZ, maximum 2 MiB']);
+        }
+        // Only a PHP-managed upload can be passed; controller pins SHA256.
+        $command = $ctl . ' stage-candidate ' . escapeshellarg($tmp);
+        break;
+    default:
+        xe_response(400, ['ok'=>false,'message'=>'Unknown action']);
+}
+ignore_user_abort(true);
+$out = []; $rc = 0;
+exec($command . ' 2>&1', $out, $rc);
+xe_response($rc === 0 ? 200 : 409, ['ok'=>$rc===0,'message'=>implode("\n", $out)]);
+XE_HUC_CONTROL_PHP
+php -l /usr/local/emhttp/plugins/xe-huc-manager/control.php.new
+chmod 0644 /usr/local/emhttp/plugins/xe-huc-manager/control.php.new
+mv -f /usr/local/emhttp/plugins/xe-huc-manager/control.php.new /usr/local/emhttp/plugins/xe-huc-manager/control.php
 echo "Installed management preview only; existing drivers, staged packages and boot menu unchanged."
 ]]></INLINE>
 </FILE>
 <FILE Run="/bin/bash" Method="remove">
 <INLINE><![CDATA[
 set -eu
-rm -f /usr/local/sbin/xe-huc-manager /usr/local/emhttp/plugins/xe-huc-manager/xe-huc-manager.page
+rm -f /usr/local/sbin/xe-huc-manager /usr/local/emhttp/plugins/xe-huc-manager/xe-huc-manager.page /usr/local/emhttp/plugins/xe-huc-manager/control.php
 rmdir /usr/local/emhttp/plugins/xe-huc-manager 2>/dev/null || true
 echo "Management UI removed; driver packages and backups retained. Disable the driver package before removing the manager if desired."
 ]]></INLINE>
