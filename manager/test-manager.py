@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Exercise the preview against isolated fixtures, never the runner's /boot."""
 import hashlib
+import json
 import pathlib
 import subprocess
 import tempfile
@@ -32,7 +33,55 @@ with tempfile.TemporaryDirectory(prefix="xe-huc-manager-test-") as directory:
     page = local / "emhttp/plugins/xe-huc-manager/xe-huc-manager.page"
     run("bash", "-n", str(ctl))
     run("php", "-l", str(page))
-    assert ctl.is_file() and page.is_file()
+    endpoint = page.parent / "control.php"
+    run("php", "-l", str(endpoint))
+    assert ctl.is_file() and page.is_file() and endpoint.is_file()
+    # Invoke the actual endpoint with isolated CSRF state and a fake controller.
+    state = tmp / "var.ini"
+    state.write_text('csrf_token="fixture-token"\n')
+    fake = tmp / "mock-controller"
+    marker = tmp / "called"
+    fake.write_text("#!/bin/sh\nprintf '%s\\n' \"$*\" > " + str(marker) +
+                    "\nif [ \"$1\" = check-updates ]; then printf '%s\\n' '[{\"tag_name\":\"test-tag\",\"prerelease\":true},{\"tag_name\":\"hidden\",\"draft\":true}]'; else echo fixture-success; fi\n")
+    fake.chmod(0o755)
+    test_endpoint = tmp / "test-control.php"
+    test_endpoint.write_text(endpoint.read_text()
+        .replace("/var/local/emhttp/var.ini", str(state))
+        .replace(str(ctl), str(fake)))
+    harness = tmp / "harness.php"
+    harness.write_text("""<?php
+$_SERVER['REQUEST_METHOD'] = $argv[1];
+$_POST = json_decode($argv[2], true);
+require $argv[3];
+""")
+    def request(method="POST", **fields):
+        marker.unlink(missing_ok=True)
+        p = subprocess.run(["php", str(harness), method, json.dumps(fields), str(test_endpoint)], text=True, capture_output=True)
+        assert p.returncode == 0, p.stderr
+        return json.loads(p.stdout)
+    token = "fixture-token"
+    for fields in [
+        {"action":"disable"},
+        {"action":"disable","csrf_token":"wrong","confirm":"next-boot"},
+        {"action":"disable","csrf_token":[token],"confirm":"next-boot"},
+        {"action":"disable","csrf_token":token},
+        {"action":"unexpected","csrf_token":token,"confirm":"next-boot"},
+        {"action":"restore","csrf_token":token,"confirm":"next-boot","backup":"../;id"},
+        {"action":"stage-candidate","csrf_token":token,"confirm":"next-boot","path":"/etc/passwd"},
+    ]:
+        assert not request(**fields)["ok"]
+        assert not marker.exists()
+    assert not request("GET", csrf_token=token, action="disable", confirm="next-boot")["ok"]
+    assert not marker.exists()
+    assert request(csrf_token=token, action="disable", confirm="next-boot")["ok"]
+    assert marker.read_text().strip() == "disable"
+    assert request(csrf_token=token, action="restore", confirm="next-boot", backup="backup-Ab123456")["ok"]
+    assert marker.read_text().strip() == "restore backup-Ab123456"
+    releases = request(csrf_token=token, action="check-updates")
+    assert releases["ok"] and releases["releases"] == [{"tag":"test-tag","prerelease":True}]
+    state.unlink()
+    assert not request(csrf_token=token, action="disable", confirm="next-boot")["ok"]
+    assert not marker.exists()
     # Test-only substitutions: replace flash, lock, hardware and root checks.
     # The shipped controller remains unchanged.
     flash = tmp / "boot"
@@ -78,5 +127,5 @@ with tempfile.TemporaryDirectory(prefix="xe-huc-manager-test-") as directory:
     assert old.exists()
     # Removing the UI must not remove the driver packages or backups.
     run("bash", str(remove_script))
-    assert not ctl.exists() and not page.exists() and old.exists() and saved.exists()
+    assert not ctl.exists() and not page.exists() and not endpoint.exists() and old.exists() and saved.exists()
 print("Manager fixture tests passed.")
