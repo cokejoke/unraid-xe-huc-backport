@@ -1,0 +1,34 @@
+name: Build candidate (6.18.58-Unraid)
+on:
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+      - name: Verify all exact build inputs
+        run: sha256sum -c inputs.sha256
+      - name: Fetch verified source
+        run: bash scripts/download-source.sh "$RUNNER_TEMP/kernel.tar.xz"
+      - name: Build toolchain
+        run: docker build -t xe-huc-builder .
+      - name: Build and validate offline
+        run: |
+          mkdir -p "$RUNNER_TEMP/xe-output"
+          docker run --rm --network none \
+            -e JOBS=2 \
+            -v "$PWD:/repo:ro" \
+            -v "$RUNNER_TEMP/kernel.tar.xz:/kernel.tar.xz:ro" \
+            -v "$RUNNER_TEMP/xe-output:/output" \
+            xe-huc-builder bash /repo/scripts/build.sh /kernel.tar.xz /output
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: untested-xe-huc-6.18.58-Unraid
+          path: |
+            ${{ runner.temp }}/xe-output/*.txz
+            ${{ runner.temp }}/xe-output/*.sha256
+            ${{ runner.temp }}/xe-output/build.config
+          if-no-files-found: error
