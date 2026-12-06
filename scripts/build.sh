@@ -12,18 +12,21 @@ JOBS=${JOBS:-2}
 printf '%s  %s\n' "$SOURCE_SHA256" "$ARCHIVE" | sha256sum -c -
 mkdir -p "$OUT"
 OUT=$(cd "$OUT" && pwd)
-WORK=$(mktemp -d)
-trap 'rm -rf "$WORK"' EXIT
-tar -xJf "$ARCHIVE" -C "$WORK" --no-same-owner
-if [[ -f "$WORK/Makefile" ]]; then SRC=$WORK; else
-  roots=()
-  while IFS= read -r -d '' f; do
-    candidate=$(dirname "$f")
-    [[ -f "$candidate/drivers/gpu/drm/xe/Makefile" && -f "$candidate/Kconfig" ]] && roots+=("$candidate")
-  done < <(find "$WORK" -mindepth 2 -maxdepth 5 -type f -name Makefile -print0)
-  [[ ${#roots[@]} == 1 ]]; SRC=${roots[0]}
+# Match the hardware-tested source path: Xe embeds absolute source filenames.
+# Use a fresh directory inside the disposable build container. Never reuse
+# or delete a pre-existing source tree.
+WORK=/work/source-rebuild
+mkdir -p /work
+if ! mkdir "$WORK"; then
+  echo "Build directory already exists or cannot be created: $WORK" >&2
+  exit 1
 fi
-cd "$SRC"
+trap 'rm -rf -- "$WORK"' EXIT
+tar -xJf "$ARCHIVE" -C "$WORK" --no-same-owner
+# The pinned archive is flat; fail closed if its layout changes.
+[[ -f "$WORK/Makefile" && -f "$WORK/Kconfig" && -f "$WORK/drivers/gpu/drm/xe/Makefile" ]]
+cd "$WORK"
+printf 'Fixed source directory: %s\n' "$PWD"
 # Never let GNU patch auto-detect or change the requested direction.
 PATCH_FILE="$ROOT/patches/$RELEASE.patch"
 if patch -p1 --dry-run --force --forward --fuzz=0 < "$PATCH_FILE"; then
