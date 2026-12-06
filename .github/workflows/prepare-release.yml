@@ -1,0 +1,53 @@
+name: Prepare draft candidate release
+on:
+  workflow_dispatch:
+    inputs:
+      confirmation:
+        description: 'Type PREPARE-DRAFT to create an unpublished prerelease draft'
+        required: true
+        type: string
+permissions:
+  contents: write
+  actions: read
+concurrency:
+  group: prepare-draft-release
+  cancel-in-progress: false
+jobs:
+  draft:
+    if: inputs.confirmation == 'PREPARE-DRAFT' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    env:
+      GH_TOKEN: ${{ github.token }}
+      TAG: v0.1.0-rc.1
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+      - name: Validate manager before packaging
+        run: python3 manager/test-manager.py
+      - name: Download exact candidate build
+        run: |
+          set -euo pipefail
+          mkdir release-assets
+          gh run download 47674729581 --name untested-xe-huc-6.18.58-Unraid --dir release-assets
+          cd release-assets
+          printf '%s  %s\n' 4278f16fe63c64378461430a0721292e006a9c086ed5a430cd993083bcf9eff1 xe-huc-backport-6.18.58-Unraid-2.txz | sha256sum -c -
+          sha256sum -c xe-huc-backport-6.18.58-Unraid-2.txz.sha256
+          for pair in xe:efc73440f6e66df2fbb27b4a37490de84d400d4a91b1a0a39ed6311cbd8a2210 mei-gsc:df81230f460adcda0cda9c30943da0b55debf98e37e8083ad6416907d80ebe9d; do
+            mod="${pair%%:*}"
+            expected="${pair#*:}"
+            actual=$(tar -xOf xe-huc-backport-6.18.58-Unraid-2.txz "usr/local/share/xe-huc-backport/$mod.ko.xz" | xz -dc | sha256sum | cut -d' ' -f1)
+            test "$actual" = "$expected"
+          done
+          cp ../manager/xe-huc-manager.plg .
+          sha256sum xe-huc-manager.plg > xe-huc-manager.plg.sha256
+      - name: Create unpublished draft only
+        run: |
+          set -euo pipefail
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            echo "Release already exists; refusing to overwrite." >&2
+            exit 1
+          fi
+          gh release create "$TAG" release-assets/* \
+            --target "$GITHUB_SHA" --draft --prerelease \
+            --title "Xe HuC Backport 0.1.0 RC1 (Unraid 7.3.4)" \
+            --notes-file docs/rc1-release-notes.md
