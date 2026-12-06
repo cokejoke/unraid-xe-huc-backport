@@ -1,0 +1,86 @@
+---
+ drivers/gpu/drm/xe/xe_exec.c  | 13 +++++++++++++
+ drivers/gpu/drm/xe/xe_query.c |  5 +++++
+ include/uapi/drm/xe_drm.h     |  5 +++++
+ 3 files changed, 23 insertions(+)
+
+diff --git a/drivers/gpu/drm/xe/xe_exec.c b/drivers/gpu/drm/xe/xe_exec.c
+index f9b0fdb96..65e445205 100644
+--- a/drivers/gpu/drm/xe/xe_exec.c
++++ b/drivers/gpu/drm/xe/xe_exec.c
+@@ -14,6 +14,8 @@
+ 
+ #include "xe_device.h"
+ #include "xe_exec_queue.h"
++#include "xe_gt_types.h"
++#include "xe_huc_mei.h"
+ #include "xe_hw_engine_group.h"
+ #include "xe_macros.h"
+ #include "xe_pm.h"
+@@ -317,6 +319,17 @@ int xe_exec_ioctl(struct drm_device *dev, void *data, struct drm_file *file)
+ 	if (err)
+ 		goto err_put_job;
+ 
++	/* as on i915, video decode must not run before a pending HuC load */
++	if (q->class == XE_ENGINE_CLASS_VIDEO_DECODE) {
++		struct dma_fence *huc_load = xe_huc_mei_load_fence(&q->gt->uc.huc);
++
++		if (huc_load) {
++			err = drm_sched_job_add_dependency(&job->drm, huc_load);
++			if (err)
++				goto err_put_job;
++		}
++	}
++
+ 	if (!xe_vm_in_lr_mode(vm)) {
+ 		err = xe_svm_notifier_lock_interruptible(vm);
+ 		if (err)
+diff --git a/drivers/gpu/drm/xe/xe_query.c b/drivers/gpu/drm/xe/xe_query.c
+index 9cc35fc83..696bae5ee 100644
+--- a/drivers/gpu/drm/xe/xe_query.c
++++ b/drivers/gpu/drm/xe/xe_query.c
+@@ -22,6 +22,7 @@
+ #include "xe_gt.h"
+ #include "xe_gt_topology.h"
+ #include "xe_guc_hwconfig.h"
++#include "xe_huc_mei.h"
+ #include "xe_macros.h"
+ #include "xe_mmio.h"
+ #include "xe_oa.h"
+@@ -600,6 +601,7 @@ query_uc_fw_version(struct xe_device *xe, struct drm_xe_device_query *query)
+ 	case XE_QUERY_UC_TYPE_HUC: {
+ 		struct xe_gt *media_gt = NULL;
+ 		struct xe_huc *huc;
++		int ret;
+ 
+ 		if (MEDIA_VER(xe) >= 13) {
+ 			struct xe_tile *tile;
+@@ -619,6 +621,9 @@ query_uc_fw_version(struct xe_device *xe, struct drm_xe_device_query *query)
+ 			break;
+ 
+ 		huc = &media_gt->uc.huc;
++		ret = xe_huc_mei_wait(huc);
++		if (ret)
++			return ret;
+ 		if (huc->fw.status == XE_UC_FIRMWARE_RUNNING)
+ 			version = &huc->fw.versions.found[XE_UC_FW_VER_RELEASE];
+ 		break;
+diff --git a/include/uapi/drm/xe_drm.h b/include/uapi/drm/xe_drm.h
+index 578f0c1eb..db893d041 100644
+--- a/include/uapi/drm/xe_drm.h
++++ b/include/uapi/drm/xe_drm.h
+@@ -628,6 +628,11 @@ struct drm_xe_query_engine_cycles {
+  *
+  * Given a uc_type this will return the branch, major, minor and patch version
+  * of the micro-controller firmware.
++ *
++ * On platforms where the GSC loads the HuC (DG2), the load runs asynchronously
++ * after probe, reset and resume. A query of %XE_QUERY_UC_TYPE_HUC then waits
++ * (interruptibly, for at most 10 seconds) until a pending load settled, so
++ * that it does not report a HuC that is about to run as missing.
+  */
+ struct drm_xe_query_uc_fw_version {
+ 	/** @uc_type: The micro-controller type to query firmware version */
+-- 
+2.56.1
+
