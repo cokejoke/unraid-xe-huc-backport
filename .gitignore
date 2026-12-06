@@ -1,0 +1,8 @@
+/dist/
+/work/
+*.ko
+*.ko.xz
+*.txz
+*.txz.sha256
+*.tar.xz
+*.part

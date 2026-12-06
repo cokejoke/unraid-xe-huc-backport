@@ -1,0 +1,4 @@
+65d33abef8e5b0d686c6e13aaf36023c90f1b5879ab4eb34f09a24fce15e5d80  configs/6.18.58-Unraid/Module.symvers.clean
+28f08c8d1ef709586de6841e569b1dff90ae1f9f8713fd6a67ac5138329bceaa  configs/6.18.58-Unraid/rebuild.config
+32b29e2308b4a77d32a09ccdfda921f178ce17ee896bf85108507c75de85b22f  configs/6.18.58-Unraid/unraid-original.config
+f037fd13419a388a099adf48bcf2f7b89bd1ba2e8a273db281db475b8b366481  patches/6.18.58-Unraid.patch
