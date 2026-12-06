@@ -1,0 +1,198 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<PLUGIN name="xe-huc-manager" author="cokejoke" version="2026.12.06" min="7.3.4" launch="Settings/xe-huc-manager" icon="microchip" project="https://github.com/cokejoke/unraid-xe-huc-backport">
+<CHANGES>
+### 2026.12.06
+Initial management preview. No live driver installation or automatic updates.
+</CHANGES>
+<FILE Run="/bin/bash">
+<INLINE><![CDATA[
+set -euo pipefail
+install -d -m 0755 /usr/local/emhttp/plugins/xe-huc-manager /usr/local/sbin
+cat > /usr/local/sbin/xe-huc-manager.new <<'XE_HUC_MANAGER_SCRIPT'
+#!/bin/bash
+set -euo pipefail
+export PATH=/usr/local/sbin:/usr/sbin:/usr/bin:/sbin:/bin
+release=6.18.58-Unraid
+kernel_hash=7e21061909723d34f6961b7fac1dbde46697c13fff6a2d2dbdd144bb4e978732
+candidate_hash=4278f16fe63c64378461430a0721292e006a9c086ed5a430cd993083bcf9eff1
+candidate=xe-huc-backport-6.18.58-Unraid-2.txz
+active=/boot/config/plugins/xe-huc-backport/packages/6.18.58
+backups=/boot/config/plugins/xe-huc-manager/backups
+die() { echo "ERROR: $*" >&2; exit 1; }
+hash_ok() { printf '%s  %s\n' "$1" "$2" | sha256sum --status -c -; }
+compatible() {
+    [[ $(uname -r) == "$release" ]] && hash_ok "$kernel_hash" /boot/bzimage
+}
+shopt -s nullglob
+get_active() {
+    packages=("$active/"*-"$release"-*.t?z)
+    (( ${#packages[@]} <= 1 )) || die "Multiple active packages; resolve manually."
+    if (( ${#packages[@]} )); then
+        case "${packages[0]##*/}" in
+            xe-huc-backport-6.18.58-Unraid-1.txz|"$candidate") ;;
+            *) die "Unrecognized package; refusing to modify it." ;;
+        esac
+    fi
+}
+status() {
+    echo "Running kernel: $(uname -r)"
+    echo "Supported kernel: $release"
+    if compatible; then echo "Kernel fingerprint: MATCH"; else echo "Kernel fingerprint: NOT SUPPORTED"; fi
+    if grep -qw 'xe_huc_backport=1' /proc/cmdline; then
+        echo "Current boot opt-in: enabled"
+    else
+        echo "Current boot opt-in: disabled"
+    fi
+    for p in "$active/"*.txz; do echo "Staged package: ${p##*/}"; done
+    echo "Installed module files (not a measurement of loaded memory):"
+    if [[ $(uname -r) == "$release" ]]; then
+        for item in drivers/gpu/drm/xe/xe drivers/misc/mei/mei-gsc; do
+            p="/lib/modules/$release/kernel/$item.ko.xz"
+            if [[ -r "$p" ]]; then
+                printf '%s: ' "${item##*/}"
+                xz -dc "$p" | sha256sum || echo "Unable to hash"
+            fi
+        done
+    fi
+    for dev in /sys/bus/pci/devices/*; do
+        [[ -r "$dev/vendor" && -r "$dev/device" ]] || continue
+        [[ $(cat "$dev/vendor") == 0x8086 && $(cat "$dev/device") == 0x56a6 ]] || continue
+        echo "DG2 device: ${dev##*/}"
+        if [[ -L "$dev/driver" ]]; then echo "Driver: $(basename "$(readlink "$dev/driver")")"; fi
+        for f in power/runtime_status power_state; do
+            [[ ! -r "$dev/$f" ]] || echo "$f: $(cat "$dev/$f")"
+        done
+    done
+    echo "HuC boot log (last matching lines):"
+    dmesg 2>/dev/null | grep -Ei 'HuC:.*(authenticated|failed|authentication)' | tail -n 8 || true
+    echo "Saved backups:"
+    for d in "$backups/"*/; do echo "  $(basename "$d")"; done
+}
+backup_active() {
+    get_active
+    (( ${#packages[@]} )) || return 0
+    local p="${packages[0]}" b n
+    n="${p##*/}"
+    b=$(mktemp -d "$backups/backup-XXXXXXXX")
+    cp -- "$p" "$b/$n"
+    cmp -s "$p" "$b/$n" || die "Backup verification failed"
+    (cd "$b" && sha256sum "$n" > SHA256SUMS)
+    sync
+    # Remove only the recognized package from future early-boot installation.
+    rm -- "$p"
+    rm -f -- "$p.sha256" "$p.md5"
+    sync
+    echo "Saved previous package: $b"
+}
+stage_file() {
+    local src=$1 name=$2 digest=$3 tmp
+    get_active
+    (( ${#packages[@]} == 0 )) || die "Disable or back up active package first."
+    tmp=$(mktemp -d "$backups/stage-XXXXXXXX")
+    cp -- "$src" "$tmp/$name"
+    hash_ok "$digest" "$tmp/$name" || die "Staged copy hash mismatch"
+    printf '%s  %s\n' "$digest" "$active/$name" > "$tmp/$name.sha256"
+    # Publish checksum first, then package, on the same flash filesystem.
+    mv -- "$tmp/$name.sha256" "$active/$name.sha256"
+    mv -- "$tmp/$name" "$active/$name"
+    rmdir "$tmp"
+    sync
+    echo "Staged for next compatible opt-in boot: $name"
+}
+case "${1:-status}" in
+    status) status; exit ;;
+    check-updates)
+        curl --fail --silent --show-error --location --max-time 20 \
+            https://api.github.com/repos/cokejoke/unraid-xe-huc-backport/releases
+        exit ;;
+    disable|stage-candidate|restore) ;;
+    *) die "Usage: xe-huc-manager status | check-updates | disable | stage-candidate FILE | restore BACKUP-ID" ;;
+esac
+[[ $EUID == 0 ]] || die "Root required"
+mountpoint -q /boot || die "Flash drive not mounted"
+mkdir -p "$active" "$backups"
+exec 9>/var/lock/xe-huc-manager.lock
+flock -n 9 || die "Another operation is running"
+case "$1" in
+    disable)
+        [[ $# == 1 ]] || die "Unexpected arguments"
+        backup_active
+        echo "No managed package staged for $release. Running modules are unchanged."
+        ;;
+    stage-candidate)
+        [[ $# == 2 ]] || die "Supply the local Build #3 .txz file"
+        compatible || die "Kernel release or bzimage fingerprint mismatch"
+        [[ -f "$2" ]] && hash_ok "$candidate_hash" "$2" || die "Only the pinned Build #3 package is accepted"
+        # Verify an independent copy before retiring the current package.
+        input=$(mktemp -d /tmp/xe-huc-stage.XXXXXXXX)
+        trap 'rm -rf -- "$input"' EXIT
+        cp -- "$2" "$input/$candidate"
+        hash_ok "$candidate_hash" "$input/$candidate" || die "Input copy hash mismatch"
+        backup_active
+        stage_file "$input/$candidate" "$candidate" "$candidate_hash"
+        ;;
+    restore)
+        [[ $# == 2 && $2 =~ ^backup-[A-Za-z0-9]{8}$ ]] || die "Supply a listed backup ID"
+        compatible || die "Kernel release or bzimage fingerprint mismatch"
+        get_active
+        (( ${#packages[@]} == 0 )) || die "Disable the active package before restoring"
+        b="$backups/$2"
+        [[ -d "$b" && ! -L "$b" ]] || die "Backup not found"
+        saved=("$b/"*.txz)
+        (( ${#saved[@]} == 1 )) || die "Invalid backup"
+        p="${saved[0]}"
+        n="${p##*/}"
+        case "$n" in xe-huc-backport-6.18.58-Unraid-1.txz|"$candidate") ;; *) die "Unknown package";; esac
+        [[ -f "$b/SHA256SUMS" ]] || die "Missing backup manifest"
+        digest=$(awk -v n="$n" '$2 == n && length($1)==64 {print $1}' "$b/SHA256SUMS")
+        [[ $digest =~ ^[0-9a-f]{64}$ ]] && hash_ok "$digest" "$p" || die "Backup hash mismatch"
+        stage_file "$p" "$n" "$digest"
+        ;;
+esac
+echo "No live module changes. No reboot requested."
+XE_HUC_MANAGER_SCRIPT
+bash -n /usr/local/sbin/xe-huc-manager.new
+chmod 0755 /usr/local/sbin/xe-huc-manager.new
+mv -f /usr/local/sbin/xe-huc-manager.new /usr/local/sbin/xe-huc-manager
+cat > /usr/local/emhttp/plugins/xe-huc-manager/xe-huc-manager.page.new <<'XE_HUC_MANAGER_PAGE'
+Menu="OtherSettings"
+Title="Xe HuC Backport"
+Icon="microchip"
+---
+<?php
+$lines = [];
+$rc = 0;
+exec('/usr/local/sbin/xe-huc-manager status 2>&1', $lines, $rc);
+function xehuc_escape($s) { return htmlspecialchars($s, ENT_QUOTES | ENT_SUBSTITUTE, 'UTF-8'); }
+?>
+<div class="xehuc-manager">
+<h2>Intel Arc Xe HuC Backport</h2>
+<p><strong>Development preview.</strong> Status is read-only. Running drivers and the boot configuration are never changed by this page.</p>
+<pre style="white-space:pre-wrap;overflow-wrap:anywhere;"><?= xehuc_escape(implode("\n", $lines)) ?></pre>
+<?php if ($rc !== 0): ?><p>Some status checks failed. See the terminal for details.</p><?php endif; ?>
+<h3>Package management for the next boot</h3>
+<p>Keep the current tested package until a maintenance window. The CI package is byte-identical at module level, but revision 2 has not been boot-tested.</p>
+<dl>
+<dt>Show status</dt><dd><code>xe-huc-manager status</code></dd>
+<dt>Stage pinned candidate (local file)</dt><dd><code>xe-huc-manager stage-candidate /path/to/xe-huc-backport-6.18.58-Unraid-2.txz</code></dd>
+<dt>Disable future installation</dt><dd><code>xe-huc-manager disable</code></dd>
+<dt>Restore saved package (after disabling active package)</dt><dd><code>xe-huc-manager restore BACKUP-ID</code></dd>
+</dl>
+<p>These commands require root. They preserve backups on the flash drive and do not reload modules or reboot. The existing opt-in boot flag still controls activation.</p>
+<p><a href="https://github.com/cokejoke/unraid-xe-huc-backport/releases" target="_blank" rel="noopener noreferrer">Approved releases</a> | <a href="https://github.com/cokejoke/unraid-xe-huc-backport/actions/runs/47674729581" target="_blank" rel="noopener noreferrer">Pinned candidate build #3</a> | <a href="https://github.com/cokejoke/unraid-xe-huc-backport/actions" target="_blank" rel="noopener noreferrer">Kernel update checks</a></p>
+</div>
+XE_HUC_MANAGER_PAGE
+php -l /usr/local/emhttp/plugins/xe-huc-manager/xe-huc-manager.page.new
+mv -f /usr/local/emhttp/plugins/xe-huc-manager/xe-huc-manager.page.new /usr/local/emhttp/plugins/xe-huc-manager/xe-huc-manager.page
+echo "Installed management preview only; existing drivers, staged packages and boot menu unchanged."
+]]></INLINE>
+</FILE>
+<FILE Run="/bin/bash" Method="remove">
+<INLINE><![CDATA[
+set -eu
+rm -f /usr/local/sbin/xe-huc-manager /usr/local/emhttp/plugins/xe-huc-manager/xe-huc-manager.page
+rmdir /usr/local/emhttp/plugins/xe-huc-manager 2>/dev/null || true
+echo "Management UI removed; driver packages and backups retained. Disable the driver package before removing the manager if desired."
+]]></INLINE>
+</FILE>
+</PLUGIN>
