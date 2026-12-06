@@ -1,0 +1,18 @@
+name: Check new kernel-helper releases
+on:
+  schedule:
+    - cron: '17 7 * * 1'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Report recent releases (no build or install)
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          echo '## Recent ich777/unraid_kernel tags' >> "$GITHUB_STEP_SUMMARY"
+          gh api 'repos/ich777/unraid_kernel/releases?per_page=10' --jq '.[] | "- " + .tag_name + " — " + .html_url' >> "$GITHUB_STEP_SUMMARY"
+          echo 'Review corresponding Unraid release notes and upstream Xe HuC patches before adding a target.' >> "$GITHUB_STEP_SUMMARY"
