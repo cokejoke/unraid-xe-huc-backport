@@ -20,7 +20,7 @@ The local early-boot package uses an explicit `xe_huc_backport=1` boot flag, mat
 
 ## Management plugin (development preview)
 
-The [management preview](manager/xe-huc-manager.plg) is a separate, self-contained PLG for Unraid 7.3.4 or newer. It installs only a read-only status page under Settings and a root-only terminal controller. It does not install, unload or reload drivers, change Syslinux, reboot the machine or download packages on boot.
+The [management preview](manager/xe-huc-manager.plg) is a separate, self-contained PLG for Unraid 7.3.4 or newer. It installs a status and management page under Settings, an authenticated WebGUI POST endpoint and a root-only terminal controller. It does not install, unload or reload drivers, change Syslinux, reboot the machine or download packages on boot.
 
 The controller reports the running kernel, exact supported kernel fingerprint, boot opt-in, staged package, module file hashes, DG2 runtime power state and recent HuC log messages. The commands below apply only to the 6.18.58-Unraid target; unknown or multiple active packages are refused.
 
@@ -30,9 +30,15 @@ The controller reports the running kernel, exact supported kernel fingerprint, b
 - `xe-huc-manager disable`: back up and remove the recognized package from future early boot, without touching the running driver.
 - `xe-huc-manager restore BACKUP-ID`: restore a verified local backup after disabling the active package.
 
-Backups remain under `/boot/config/plugins/xe-huc-manager/backups`. Removing the management PLG removes only its UI and controller, deliberately retaining driver packages and backups. To disable the driver backport, run the disable command first or select the stock boot entry. No automatic release deployment, automatic update installation, or browser-based write endpoint is provided in this preview.
+Backups remain under `/boot/config/plugins/xe-huc-manager/backups`. Removing the management PLG removes only its UI and controller, deliberately retaining driver packages and backups. To disable the driver backport, run the disable command first or select the stock boot entry. Browser actions require the current Unraid CSRF token and explicit next-boot confirmation for mutations. The server accepts only a PHP-managed upload of the pinned Build #3 package (maximum 2 MiB), fixed controller actions and validated local backup IDs. No arbitrary download URLs, automatic release deployment or automatic update installation are provided.
 
-The separate [management CI workflow](.github/workflows/manager.yml) validates XML, shell and PHP syntax and exercises the staging, rejection, backup, restore and removal paths against temporary fixtures. This is not a real Unraid integration test. Install the preview only after reviewing a passing management CI run. The existing locally tested driver package remains the recommended package for the running server.
+The separate [management CI workflow](.github/workflows/manager.yml) validates XML, shell and PHP syntax and exercises the staging, rejection, backup, restore, removal, CSRF, POST method, explicit confirmation, action allowlist and release filtering paths against temporary fixtures. This is not a real Unraid integration test. Install the preview only after reviewing a passing management CI run. The existing locally tested driver package remains the recommended package for the running server.
+
+## Candidate release preparation
+
+The [draft-only workflow](.github/workflows/prepare-release.yml) can be started manually on main with the confirmation `PREPARE-DRAFT`. It validates the manager, downloads exact CI build #3, verifies the package and both decompressed module hashes, then creates the unpublished RC1 draft with the PLG and checksums. It cannot publish a public release automatically. The pinned Actions artifact expires on 2027-03-06; if unavailable, stop and prepare a newly verified candidate instead.
+
+The RC1 [acceptance checklist](docs/rc1-release-notes.md) must be completed on Unraid before publication. Browser routing/authentication, the multipart upload and actual early-boot installation remain untested on Unraid itself.
 
 ## Licensing
 
