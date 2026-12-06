@@ -24,11 +24,18 @@ if [[ -f "$WORK/Makefile" ]]; then SRC=$WORK; else
   [[ ${#roots[@]} == 1 ]]; SRC=${roots[0]}
 fi
 cd "$SRC"
-if patch -p1 --dry-run --batch --reverse --fuzz=0 < "$ROOT/patches/$RELEASE.patch" >/dev/null 2>&1; then
-  echo 'Patch already present; review upstream rather than building.' >&2; exit 1
+# Never let GNU patch auto-detect or change the requested direction.
+PATCH_FILE="$ROOT/patches/$RELEASE.patch"
+if patch -p1 --dry-run --force --forward --fuzz=0 < "$PATCH_FILE"; then
+  echo 'Forward patch check passed.'
+elif patch -p1 --dry-run --force --reverse --fuzz=0 < "$PATCH_FILE"; then
+  echo 'Patch already present; review upstream rather than building.' >&2
+  exit 1
+else
+  echo 'Patch does not apply cleanly in either direction; manual review required.' >&2
+  exit 1
 fi
-patch -p1 --dry-run --batch --forward --fuzz=0 < "$ROOT/patches/$RELEASE.patch"
-patch -p1 --batch --forward --fuzz=0 < "$ROOT/patches/$RELEASE.patch"
+patch -p1 --force --forward --fuzz=0 < "$PATCH_FILE"
 make mrproper
 cp "$TARGET/unraid-original.config" .config
 make olddefconfig
